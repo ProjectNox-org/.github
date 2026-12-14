@@ -1,0 +1,147 @@
+name: Org PR & CI Health Monitor
+
+on:
+  schedule:
+    # 06:00 and 18:00 America/Sao_Paulo (09:00 and 21:00 UTC)
+    - cron: '0 9,21 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: org-health-monitor
+  cancel-in-progress: true
+
+jobs:
+  monitor:
+    name: Monitor ProjectNox-org PRs & CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Inspect repositories and manage consolidated tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.ORG_MONITOR_TOKEN || github.token }}
+          ORG: ProjectNox-org
+          MONITOR_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node <<'EOF'
+          const { execFileSync } = require('node:child_process');
+
+          function gh(args) {
+            return JSON.parse(
+              execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 })
+            );
+          }
+
+          function ghText(args) {
+            return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 }).trim();
+          }
+
+          const org = process.env.ORG;
+          const monitorRepo = process.env.MONITOR_REPO;
+          const now = Date.now();
+          const STALE_PR_HOURS = 48;
+          const ISSUE_TITLE = `[Monitor] Pendências de PRs ou CI em ${org}`;
+
+          const repos = gh(['api', `orgs/${org}/repos?per_page=100`, '--paginate'])
+            .filter((r) => !r.archived)
+            .sort((a, b) => a.name.localeCompare(b.name));
+
+          const summaryRows = [];
+          const findings = [];
+
+          for (const repo of repos) {
+            const fullName = repo.full_name;
+            const defBranch = repo.default_branch;
+
+            const prs = gh(['pr', 'list', '-R', fullName, '--state', 'open', '--limit', '50',
+              '--json', 'number,title,author,createdAt,mergeable,statusCheckRollup,isDraft,url']);
+
+            let staleCount = 0;
+            let conflictCount = 0;
+            let failingPrCount = 0;
+            const repoIssues = [];
+
+            for (const pr of prs) {
+              const ageHours = Math.round((now - Date.parse(pr.createdAt)) / 3_600_000);
+              const checks = Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup : [];
+              const hasFailure = checks.some((c) => {
+                const conc = (c.conclusion || '').toUpperCase();
+                return ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(conc);
+              });
+
+              if (ageHours >= STALE_PR_HOURS) staleCount++;
+              if (pr.mergeable === 'CONFLICTING') conflictCount++;
+              if (hasFailure) failingPrCount++;
+
+              if (ageHours >= STALE_PR_HOURS || pr.mergeable === 'CONFLICTING' || hasFailure) {
+                const reasons = [];
+                if (ageHours >= STALE_PR_HOURS) reasons.push(`idade ${ageHours}h`);
+                if (pr.mergeable === 'CONFLICTING') reasons.push('conflito');
+                if (hasFailure) reasons.push('checks falhando');
+                repoIssues.push(`  - PR [#${pr.number}](${pr.url}) (\`${pr.author?.login || 'unknown'}\`): ${reasons.join(', ')} — ${pr.title}`);
+              }
+            }
+
+            // Inspect active workflows on default branch for consecutive failures
+            let brokenWorkflows = [];
+            try {
+              const workflows = gh(['api', `repos/${fullName}/actions/workflows`]).workflows || [];
+              for (const wf of workflows) {
+                if (wf.state !== 'active') continue;
+                const runs = gh(['api', `repos/${fullName}/actions/workflows/${wf.id}/runs?branch=${encodeURIComponent(defBranch)}&per_page=3`]).workflow_runs || [];
+                const completed = runs.filter((r) => r.status === 'completed' && r.conclusion !== 'skipped' && r.conclusion !== 'neutral');
+                if (completed.length >= 2 && completed[0].conclusion === 'failure' && completed[1].conclusion === 'failure') {
+                  brokenWorkflows.push(`[${wf.name}](${completed[0].html_url})`);
+                  repoIssues.push(`  - Workflow quebrado na branch \`${defBranch}\`: [${wf.name}](${completed[0].html_url}) (2+ falhas consecutivas)`);
+                }
+              }
+            } catch (err) {
+              repoIssues.push(`  - Aviso ao ler workflows: ${err.message.split('\n')[0]}`);
+            }
+
+            summaryRows.push(
+              `| \`${repo.name}\` | \`${defBranch}\` | ${prs.length} | ${staleCount} | ${conflictCount} | ${failingPrCount} | ${brokenWorkflows.length} |`
+            );
+
+            if (repoIssues.length > 0) {
+              findings.push(`### ${repo.name} (\`${fullName}\`)\n${repoIssues.join('\n')}`);
+            }
+          }
+
+          const table = [
+            `## Monitoramento Preventivo — ${org}`,
+            `Última verificação: \`${new Date().toISOString()}\``,
+            '',
+            '| Repositório | Branch | PRs abertos | Antigos (>48h) | Conflitos | Checks falhando | Workflows quebrados |',
+            '|---|---|---:|---:|---:|---:|---:|',
+            ...summaryRows,
+          ].join('\n');
+
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            require('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n\n${findings.join('\n\n')}\n`);
+          }
+
+          const existing = gh(['issue', 'list', '-R', monitorRepo, '--state', 'open', '--search', `in:title "${ISSUE_TITLE}"`, '--json', 'number,title'])
+            .find((i) => i.title === ISSUE_TITLE);
+
+          if (findings.length > 0) {
+            const body = `${table}\n\n## Itens que exigem atenção\n\n${findings.join('\n\n')}`;
+            if (existing) {
+              execFileSync('gh', ['issue', 'edit', String(existing.number), '-R', monitorRepo, '--body', body], { stdio: 'inherit' });
+              console.log(`Updated tracking issue #${existing.number}`);
+            } else {
+              execFileSync('gh', ['issue', 'create', '-R', monitorRepo, '--title', ISSUE_TITLE, '--body', body], { stdio: 'inherit' });
+              console.log('Created tracking issue for actionable findings.');
+            }
+          } else {
+            console.log('All repositories healthy with no stale/broken PRs or workflows.');
+            if (existing) {
+              execFileSync('gh', ['issue', 'close', String(existing.number), '-R', monitorRepo, '--comment', 'Todas as pendências monitoradas foram resolvidas. Encerrando automaticamente.'], { stdio: 'inherit' });
+            }
+          }
+          EOF
