@@ -8,6 +8,16 @@
   </picture>
 </p>
 
+## Apoie o Project Nox
+
+<p align="center">
+  <a href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
+    <img src="https://img.shields.io/badge/%E2%99%A1%20Apoiar%20o%20Project%20Nox%20via%20LivePix-6D28D9?style=for-the-badge" alt="♡ Apoiar o Project Nox via LivePix">
+  </a>
+</p>
+
+Apoie o ecossistema Project Nox: sua contribuição mantém tudo gratuito, ativo e sem anúncios — custeando infraestrutura (VPS, Discloud, domínios e serviços) e apoiando a equipe, colaboradores e o pessoal da scan.
+
 ## Sobre o Project Nox
 
 O **Project Nox** é uma iniciativa independente de tecnologia e desenvolvimento de software, dedicada à criação de projetos autorais, ferramentas e soluções digitais em código aberto.
