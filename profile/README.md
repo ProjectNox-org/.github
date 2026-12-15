@@ -8,23 +8,31 @@
   </picture>
 </p>
 
-## Apoie o Project Nox
+<h2 align="center">Apoie o Project Nox</h2>
 
 <p align="center">
   <a href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
-    <img src="https://img.shields.io/badge/%E2%99%A1%20Apoiar%20o%20Project%20Nox%20via%20LivePix-6D28D9?style=for-the-badge" alt="♡ Apoiar o Project Nox via LivePix">
+    <img src="https://img.shields.io/badge/%E2%99%A1%20Apoiar%20o%20Project%20Nox-6D28D9?style=for-the-badge" alt="♡ Apoiar o Project Nox">
   </a>
 </p>
 
-Apoie o ecossistema Project Nox: sua contribuição mantém tudo gratuito, ativo e sem anúncios — custeando infraestrutura (VPS, Discloud, domínios e serviços) e apoiando a equipe, colaboradores e o pessoal da scan.
+<p align="center">
+  O Project Nox é mantido com o apoio da comunidade. Sua contribuição ajuda a custear nossa infraestrutura, apoiar a equipe e os colaboradores, e manter todo o ecossistema ativo, gratuito e sem anúncios.
+</p>
 
-## Sobre o Project Nox
+<h2 align="center">Sobre o Project Nox</h2>
 
-O **Project Nox** é uma iniciativa independente de tecnologia e desenvolvimento de software, dedicada à criação de projetos autorais, ferramentas e soluções digitais em código aberto.
+<p align="center">
+  O <strong>Project Nox</strong> é uma iniciativa independente de tecnologia e desenvolvimento de software, dedicada à criação de projetos autorais, ferramentas e soluções digitais em código aberto.
+</p>
 
-Sua trajetória começou com extensões e utilitários voltados aos ecossistemas de mangás e animes. Com o tempo, esse trabalho evoluiu naturalmente para plataformas web, sistemas próprios, automações, ferramentas de desenvolvimento e iniciativas envolvendo **agentes de inteligência artificial**.
+<p align="center">
+  Sua trajetória começou com extensões e utilitários voltados aos ecossistemas de mangás e animes. Com o tempo, esse trabalho evoluiu naturalmente para plataformas web, sistemas próprios, automações, ferramentas de desenvolvimento e iniciativas envolvendo <strong>agentes de inteligência artificial</strong>.
+</p>
 
-Mais do que atuar em uma área específica, o ecossistema permanece aberto a novas ideias, desafios e possibilidades. Seu desenvolvimento é guiado pela experimentação, pela utilidade prática e pela evolução contínua junto à comunidade — incorporando novos projetos sem precisar redefinir sua identidade a cada expansão.
+<p align="center">
+  Mais do que atuar em uma área específica, o ecossistema permanece aberto a novas ideias, desafios e possibilidades. Seu desenvolvimento é guiado pela experimentação, pela utilidade prática e pela evolução contínua junto à comunidade — incorporando novos projetos sem precisar redefinir sua identidade a cada expansão.
+</p>
 
 <br>
 
@@ -40,7 +48,9 @@ Mais do que atuar em uma área específica, o ecossistema permanece aberto a nov
 
 <br>
 
-Para descobrir os projetos, consultar documentações e acompanhar os recursos do ecossistema, acesse a [**Central Oficial do Project Nox**](https://projectnox-org.github.io/).
+<p align="center">
+  Para descobrir os projetos, consultar documentações e acompanhar os recursos do ecossistema, acesse a <a href="https://projectnox-org.github.io/"><strong>Central Oficial do Project Nox</strong></a>.
+</p>
 
 ---
 
