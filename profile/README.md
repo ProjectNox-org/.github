@@ -10,8 +10,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/nox-heading-apoie-dark.svg">
-    <img src="assets/nox-heading-apoie-light.svg" alt="Apoie o Project Nox" width="420" height="52">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-apoie-dark.svg">
+    <img src="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-apoie-light.svg" alt="Apoie o Project Nox" width="420" height="52">
   </picture>
 </p>
 
@@ -27,8 +27,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/nox-heading-sobre-dark.svg">
-    <img src="assets/nox-heading-sobre-light.svg" alt="Sobre o Project Nox" width="420" height="52">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-sobre-dark.svg">
+    <img src="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-sobre-light.svg" alt="Sobre o Project Nox" width="420" height="52">
   </picture>
 </p>
 
