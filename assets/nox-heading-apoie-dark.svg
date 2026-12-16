@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="64" viewBox="0 0 520 64" role="img" aria-labelledby="title">
+  <title id="title">Apoie o Project Nox</title>
+  <defs>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#B59AF5" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#B59AF5" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#FBBF24" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <text x="260" y="38" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="28" font-weight="800" letter-spacing="1.4" fill="#F8FAFC">Apoie o <tspan fill="#B59AF5">Project Nox</tspan></text>
+  <rect x="140" y="49" width="240" height="2" rx="1" fill="url(#rule)"/>
+  <text x="80" y="42" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#FBBF24">✦</text>
+  <text x="432" y="42" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#FBBF24">✦</text>
+</svg>

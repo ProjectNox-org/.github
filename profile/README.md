@@ -8,7 +8,12 @@
   </picture>
 </p>
 
-<h2 align="center">Apoie o Project Nox</h2>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/nox-heading-apoie-dark.svg">
+    <img src="assets/nox-heading-apoie-light.svg" alt="Apoie o Project Nox" width="420" height="52">
+  </picture>
+</p>
 
 <p align="center">
   <a href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
@@ -20,7 +25,12 @@
   O Project Nox é mantido com o apoio da comunidade. Sua contribuição ajuda a custear nossa infraestrutura, apoiar a equipe e os colaboradores, e manter todo o ecossistema ativo, gratuito e sem anúncios.
 </p>
 
-<h2 align="center">Sobre o Project Nox</h2>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/nox-heading-sobre-dark.svg">
+    <img src="assets/nox-heading-sobre-light.svg" alt="Sobre o Project Nox" width="420" height="52">
+  </picture>
+</p>
 
 <p align="center">
   O <strong>Project Nox</strong> é uma iniciativa independente de tecnologia e desenvolvimento de software, dedicada à criação de projetos autorais, ferramentas e soluções digitais em código aberto.
