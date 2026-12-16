@@ -1,9 +1,0 @@
-name: Test PRT
-on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
-jobs:
-  t:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo ok
