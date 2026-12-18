@@ -10,23 +10,6 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-apoie-dark.svg">
-    <img src="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-apoie-light.svg" alt="Apoie o Project Nox" width="420" height="52">
-  </picture>
-</p>
-
-<p align="center">
-  <a href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
-    <img src="https://img.shields.io/badge/%E2%99%A1%20Apoiar%20o%20Project%20Nox-6D28D9?style=for-the-badge" alt="♡ Apoiar o Project Nox">
-  </a>
-</p>
-
-<p align="center">
-  O Project Nox é mantido com o apoio da comunidade. Sua contribuição ajuda a custear nossa infraestrutura, apoiar a equipe e os colaboradores, e manter todo o ecossistema ativo, gratuito e sem anúncios.
-</p>
-
-<p align="center">
-  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-sobre-dark.svg">
     <img src="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-sobre-light.svg" alt="Sobre o Project Nox" width="420" height="52">
   </picture>
