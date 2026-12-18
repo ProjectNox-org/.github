@@ -40,7 +40,6 @@ Os recursos deste repositório ajudam a preservar unidade visual, reconhecimento
 ## Ecossistema Project Nox
 
 - [**Organização no GitHub**](https://github.com/ProjectNox-org) — Página inicial pública com a apresentação da iniciativa e acesso aos repositórios abertos.
-- [**Central Oficial do Project Nox**](https://projectnox-org.github.io/) — Portal oficial indicado para descobrir todos os projetos ativos, consultar documentações e acompanhar novidades.
 
 ## Contribuição e licenciamento
 

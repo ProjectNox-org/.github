@@ -59,7 +59,7 @@
 <br>
 
 <p align="center">
-  Para descobrir os projetos, consultar documentações e acompanhar os recursos do ecossistema, acesse a <a href="https://projectnox-org.github.io/"><strong>Central Oficial do Project Nox</strong></a>.
+  Para descobrir os projetos e acompanhar os recursos do ecossistema, explore os repositórios da organização no GitHub.
 </p>
 
 ---
