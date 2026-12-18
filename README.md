@@ -8,14 +8,6 @@
   Recursos oficiais de identidade visual, documentação e diretrizes da organização <strong>Project Nox</strong>.
 </p>
 
-<p align="center">
-  <a href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
-    <img src="https://img.shields.io/badge/%E2%99%A1%20Apoiar%20o%20Project%20Nox-6D28D9?style=for-the-badge" alt="♡ Apoiar o Project Nox">
-  </a>
-  <br>
-  <sub>O Project Nox é mantido com o apoio da comunidade. Sua contribuição ajuda a custear nossa infraestrutura, apoiar a equipe e os colaboradores, e manter todo o ecossistema ativo, gratuito e sem anúncios.</sub>
-</p>
-
 ## Sobre este repositório
 
 O repositório **`.github`** centraliza os arquivos institucionais e comunitários compartilhados pela organização **Project Nox** no GitHub. Seu papel é oferecer suporte estrutural e visual aos projetos do ecossistema, reunindo em um só lugar a apresentação da organização, os ativos oficiais de marca e as orientações de colaboração.
