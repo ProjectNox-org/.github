@@ -45,6 +45,23 @@
   Para descobrir os projetos e acompanhar os recursos do ecossistema, explore os repositórios da organização no GitHub.
 </p>
 
+<br>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-apoie-dark.svg">
+    <img src="https://raw.githubusercontent.com/ProjectNox-org/.github/main/assets/nox-heading-apoie-light.svg" alt="Apoie o Project Nox" width="420" height="52">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
+    <img src="https://img.shields.io/badge/%E2%9D%A4%EF%B8%8F%20Apoiar%20o%20Project%20Nox%20no%20LivePix-6D28D9?style=for-the-badge" alt="Apoiar o Project Nox no LivePix">
+  </a>
+  <br>
+  <sub>O Project Nox é independente, gratuito e mantido com o apoio da comunidade.</sub>
+</p>
+
 ---
 
 <p align="center">
