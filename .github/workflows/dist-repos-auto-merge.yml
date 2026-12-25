@@ -1,0 +1,154 @@
+name: Dist Repos Bot Auto-Merge
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check access and eligible bot PRs without merging"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dist-repos-auto-merge
+  cancel-in-progress: false
+
+jobs:
+  sweep-dist-repos:
+    name: Probe & auto-merge bot PRs on public distribution repos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Evaluate and merge eligible bot PRs on distribution repos
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_PAT }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          python3 - <<'PYEOF'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          REPOS = [
+              "ProjectNox-org/anime-extensoes",
+              "ProjectNox-org/manga-extensoes",
+              "ProjectNox-org/novel-extensoes",
+          ]
+          DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
+          BOT_LOGINS = {
+              "dependabot[bot]", "app/dependabot", "snyk-bot", "app/snyk-io",
+              "renovate[bot]", "app/renovate", "github-actions[bot]", "app/github-actions",
+          }
+          DEPENDABOT_LOGINS = {"dependabot[bot]", "app/dependabot"}
+          BLOCK_LABELS = {"do-not-merge", "hold", "wip"}
+          STALE_AUTOMERGE_LABELS = ("auto-merge-blocked", "needs-manual-workflow-merge")
+          FAIL_STATES = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+          PENDING_STATES = {"IN_PROGRESS", "QUEUED", "PENDING", "EXPECTED", "REQUESTED", "WAITING"}
+          SECURITY_RE = re.compile(r"\b(CVE-\d{4}-\d+|GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|security\s+update|vulnerability)\b", re.I)
+
+          def gh(*args):
+              proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+              return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+          def is_major_bump(title):
+              m = re.search(r"\bfrom\s+(?:>=|~=|==|\^|~|v)?(\d+)\.\d+(?:\.\d+)?\s+to\s+(?:>=|~=|==|\^|~|v)?(\d+)\.\d+(?:\.\d+)?", title, re.I)
+              return bool(m and int(m.group(2)) > int(m.group(1)))
+
+          def is_security_pr(pr):
+              labels = {l["name"].lower() for l in pr.get("labels") or []}
+              if "security" in labels:
+                  return True
+              text = f"{pr.get('title', '')}\n{(pr.get('body') or '')[:2000]}"
+              return bool(SECURITY_RE.search(text))
+
+          missing_push = []
+          for repo in REPOS:
+              rc, out, err = gh("api", f"repos/{repo}")
+              if rc != 0:
+                  print(f"ERROR {repo}: cannot read repo ({err})")
+                  missing_push.append(repo)
+                  continue
+              meta = json.loads(out)
+              if meta.get("private"):
+                  print(f"SKIP {repo}: refusing private repository in public workflow")
+                  continue
+              perms = meta.get("permissions") or {}
+              can_push = bool(perms.get("push") or perms.get("admin") or perms.get("maintain"))
+              print(f"ACCESS {repo}: push={can_push} admin={bool(perms.get('admin'))} maintain={bool(perms.get('maintain'))}")
+              if not can_push:
+                  missing_push.append(repo)
+                  continue
+
+              rc, pr_out, pr_err = gh(
+                  "pr", "list", "-R", repo, "--state", "open", "--limit", "50",
+                  "--json", "number,title,body,author,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,headRefOid,createdAt,updatedAt"
+              )
+              if rc != 0:
+                  print(f"ERROR {repo}: pr list failed: {pr_err}")
+                  continue
+              prs = json.loads(pr_out or "[]")
+              prs.sort(key=lambda p: (0 if is_security_pr(p) else 1, p.get("number", 0)))
+              print(f"OPEN_PRS {repo}: {len(prs)}")
+              if DRY_RUN:
+                  continue
+
+              for pr in prs:
+                  num = pr["number"]
+                  title = pr.get("title", "")
+                  author = (pr.get("author") or {}).get("login", "")
+                  labels = {l["name"] for l in pr.get("labels") or []}
+                  if author not in BOT_LOGINS:
+                      continue
+                  if pr.get("isDraft") or (labels & BLOCK_LABELS):
+                      continue
+                  sha = pr.get("headRefOid", "")
+                  short_sha = sha[:12]
+                  mergeable = pr.get("mergeable", "")
+                  if mergeable == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
+                      if author in DEPENDABOT_LOGINS:
+                          gh("pr", "comment", str(num), "-R", repo, "--body", "@dependabot rebase")
+                      continue
+                  checks = pr.get("statusCheckRollup") or []
+                  failed, pending = [], []
+                  for c in checks:
+                      st = (c.get("status") or "").upper()
+                      conc = (c.get("conclusion") or "").upper()
+                      if st in PENDING_STATES or (c.get("__typename") == "StatusContext" and (c.get("state") or "").upper() in PENDING_STATES):
+                          pending.append(c.get("name") or c.get("context") or "check")
+                      elif conc in FAIL_STATES or (c.get("__typename") == "StatusContext" and (c.get("state") or "").upper() in FAIL_STATES):
+                          failed.append(c.get("name") or c.get("context") or "check")
+                  if pending:
+                      print(f"WAIT {repo}#{num}: pending={pending}")
+                      continue
+                  if failed:
+                      gh("label", "create", "auto-merge-blocked", "-R", repo, "--color", "B60205", "--force")
+                      gh("pr", "edit", str(num), "-R", repo, "--add-label", "auto-merge-blocked")
+                      print(f"BLOCKED {repo}#{num}: failed={failed}")
+                      continue
+                  if is_major_bump(title) and not checks:
+                      gh("label", "create", "needs-manual-review", "-R", repo, "--color", "D93F0B", "--force")
+                      gh("pr", "edit", str(num), "-R", repo, "--add-label", "needs-manual-review")
+                      print(f"MANUAL {repo}#{num}: major bump without CI")
+                      continue
+                  for lbl in STALE_AUTOMERGE_LABELS:
+                      if lbl in labels:
+                          gh("pr", "edit", str(num), "-R", repo, "--remove-label", lbl)
+                  gh("pr", "review", str(num), "-R", repo, "--approve")
+                  rc_m, out_m, err_m = gh("pr", "merge", str(num), "-R", repo, "--squash", "--delete-branch")
+                  if rc_m == 0:
+                      print(f"MERGED {repo}#{num}: {title}")
+                  else:
+                      print(f"MERGE_ERR {repo}#{num}: {err_m or out_m}")
+
+          if missing_push:
+              print(f"MISSING_PUSH_ACCESS={missing_push}")
+              sys.exit(2)
+          PYEOF
