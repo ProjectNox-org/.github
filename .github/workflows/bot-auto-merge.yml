@@ -85,7 +85,7 @@ jobs:
                   gh("pr", "comment", str(pr_num), "-R", REPO, "--body", f"{body}\n\n<!-- {marker} -->")
 
           def is_major_bump(title):
-              m = re.search(r"\bfrom\s+v?(\d+)\.\d+(?:\.\d+)?\s+to\s+v?(\d+)\.\d+(?:\.\d+)?", title, re.I)
+              m = re.search(r"\bfrom\s+(?:>=|~=|==|\^|~|v)?(\d+)\.\d+(?:\.\d+)?\s+to\s+(?:>=|~=|==|\^|~|v)?(\d+)\.\d+(?:\.\d+)?", title, re.I)
               return bool(m and int(m.group(2)) > int(m.group(1)))
 
           def is_security_pr(pr):
