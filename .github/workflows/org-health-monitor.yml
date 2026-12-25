@@ -14,16 +14,16 @@ concurrency:
 
 jobs:
   monitor:
-    name: Monitor ProjectNox-org PRs & CI
+    name: Monitor ProjectNox-org Public Repos
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
     steps:
-      - name: Inspect repositories and manage consolidated tracking issue
+      - name: Inspect public repositories and manage consolidated tracking issue
         env:
-          GH_TOKEN: ${{ secrets.ORG_MONITOR_TOKEN || github.token }}
+          GH_TOKEN: ${{ secrets.ORG_MONITOR_TOKEN || secrets.AUTO_MERGE_PAT || github.token }}
           ORG: ProjectNox-org
           MONITOR_REPO: ${{ github.repository }}
         run: |
@@ -37,18 +37,19 @@ jobs:
             );
           }
 
-          function ghText(args) {
-            return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 }).trim();
+          function ghSafe(args) {
+            try { return { ok: true, data: gh(args) }; }
+            catch (err) { return { ok: false, err: String(err.stderr || err.message || '').split('\n')[0] }; }
           }
 
           const org = process.env.ORG;
           const monitorRepo = process.env.MONITOR_REPO;
           const now = Date.now();
-          const STALE_PR_HOURS = 48;
-          const ISSUE_TITLE = `[Monitor] Pendências de PRs ou CI em ${org}`;
+          const ISSUE_TITLE = `[Monitor] Saúde de Segurança, PRs e CI — ${org}`;
 
-          const repos = gh(['api', `orgs/${org}/repos?per_page=100`, '--paginate'])
-            .filter((r) => !r.archived)
+          // STRICT PRIVACY ISOLATION: never inspect or report private repositories in this public issue.
+          const repos = gh(['api', `orgs/${org}/repos?type=public&per_page=100`, '--paginate'])
+            .filter((r) => !r.archived && !r.private)
             .sort((a, b) => a.name.localeCompare(b.name));
 
           const summaryRows = [];
@@ -59,7 +60,7 @@ jobs:
             const defBranch = repo.default_branch;
 
             const prs = gh(['pr', 'list', '-R', fullName, '--state', 'open', '--limit', '50',
-              '--json', 'number,title,author,createdAt,mergeable,statusCheckRollup,isDraft,url']);
+              '--json', 'number,title,author,createdAt,mergeable,statusCheckRollup,isDraft,labels,url']);
 
             let staleCount = 0;
             let conflictCount = 0;
@@ -68,22 +69,56 @@ jobs:
 
             for (const pr of prs) {
               const ageHours = Math.round((now - Date.parse(pr.createdAt)) / 3_600_000);
+              const labels = (pr.labels || []).map((l) => l.name.toLowerCase());
+              const isSec = labels.includes('security') || /CVE-|GHSA-|security/i.test(pr.title);
+              const staleLimit = isSec ? 24 : 48;
               const checks = Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup : [];
               const hasFailure = checks.some((c) => {
                 const conc = (c.conclusion || '').toUpperCase();
                 return ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(conc);
               });
 
-              if (ageHours >= STALE_PR_HOURS) staleCount++;
+              if (ageHours >= staleLimit) staleCount++;
               if (pr.mergeable === 'CONFLICTING') conflictCount++;
               if (hasFailure) failingPrCount++;
 
-              if (ageHours >= STALE_PR_HOURS || pr.mergeable === 'CONFLICTING' || hasFailure) {
+              if (ageHours >= staleLimit || pr.mergeable === 'CONFLICTING' || hasFailure || labels.includes('auto-merge-blocked')) {
                 const reasons = [];
-                if (ageHours >= STALE_PR_HOURS) reasons.push(`idade ${ageHours}h`);
+                if (ageHours >= staleLimit) reasons.push(`idade ${ageHours}h`);
                 if (pr.mergeable === 'CONFLICTING') reasons.push('conflito');
                 if (hasFailure) reasons.push('checks falhando');
+                if (labels.includes('auto-merge-blocked')) reasons.push('auto-merge-blocked');
                 repoIssues.push(`  - PR [#${pr.number}](${pr.url}) (\`${pr.author?.login || 'unknown'}\`): ${reasons.join(', ')} — ${pr.title}`);
+              }
+            }
+
+            // Dependabot alerts (public repos only)
+            const sev = { critical: 0, high: 0, medium: 0, low: 0 };
+            let alertCell = 'n/a';
+            const alertsRes = ghSafe(['api', '--paginate', '--slurp', `repos/${fullName}/dependabot/alerts?state=open&per_page=100`]);
+            if (alertsRes.ok && Array.isArray(alertsRes.data)) {
+              const alerts = alertsRes.data.flat();
+              for (const a of alerts) {
+                const s = (a.security_advisory?.severity || a.security_vulnerability?.severity || 'low').toLowerCase();
+                if (s === 'moderate') sev.medium++;
+                else if (s in sev) sev[s]++;
+              }
+              alertCell = `${alerts.length} (${sev.critical}/${sev.high}/${sev.medium}/${sev.low})`;
+              if (sev.critical > 0 || sev.high > 0) {
+                repoIssues.push(`  - Alertas Dependabot críticos/altos abertos: ${sev.critical} critical, ${sev.high} high (total ${alerts.length})`);
+              }
+            } else if (/403|404/.test(alertsRes.err)) {
+              alertCell = 'disabled';
+              repoIssues.push(`  - Drift de segurança: alertas Dependabot desabilitados`);
+            }
+
+            // Check automated security fixes drift
+            const asfRes = ghSafe(['api', `repos/${fullName}/automated-security-fixes`]);
+            let secUpdates = 'n/a';
+            if (asfRes.ok) {
+              secUpdates = asfRes.data.enabled ? 'on' : 'off';
+              if (!asfRes.data.enabled) {
+                repoIssues.push(`  - Drift de segurança: Dependabot security updates desabilitado`);
               }
             }
 
@@ -105,7 +140,7 @@ jobs:
             }
 
             summaryRows.push(
-              `| \`${repo.name}\` | \`${defBranch}\` | ${prs.length} | ${staleCount} | ${conflictCount} | ${failingPrCount} | ${brokenWorkflows.length} |`
+              `| \`${repo.name}\` | \`${defBranch}\` | ${prs.length} | ${staleCount} | ${conflictCount} | ${failingPrCount} | ${brokenWorkflows.length} | ${alertCell} | ${secUpdates} |`
             );
 
             if (repoIssues.length > 0) {
@@ -114,19 +149,14 @@ jobs:
           }
 
           const table = [
-            `## Monitoramento Preventivo — ${org}`,
-            `Última verificação: \`${new Date().toISOString()}\``,
+            `Monitoramento automático (executado em ${new Date().toISOString()}) — exclusivamente repositórios públicos.`,
             '',
-            '| Repositório | Branch | PRs abertos | Antigos (>48h) | Conflitos | Checks falhando | Workflows quebrados |',
-            '|---|---|---:|---:|---:|---:|---:|',
+            '| Repositório | Branch | PRs abertos | Parados | Conflitos | Checks falhando | Workflows quebrados | Alertas (C/H/M/L) | Sec Updates |',
+            '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |',
             ...summaryRows,
           ].join('\n');
 
-          if (process.env.GITHUB_STEP_SUMMARY) {
-            require('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n\n${findings.join('\n\n')}\n`);
-          }
-
-          const existing = gh(['issue', 'list', '-R', monitorRepo, '--state', 'open', '--search', `in:title "${ISSUE_TITLE}"`, '--json', 'number,title'])
+          const existing = gh(['issue', 'list', '-R', monitorRepo, '--state', 'open', '--limit', '100', '--json', 'number,title'])
             .find((i) => i.title === ISSUE_TITLE);
 
           if (findings.length > 0) {
@@ -139,7 +169,7 @@ jobs:
               console.log('Created tracking issue for actionable findings.');
             }
           } else {
-            console.log('All repositories healthy with no stale/broken PRs or workflows.');
+            console.log('All public repositories healthy with no stale/broken PRs, critical/high alerts or broken workflows.');
             if (existing) {
               execFileSync('gh', ['issue', 'close', String(existing.number), '-R', monitorRepo, '--comment', 'Todas as pendências monitoradas foram resolvidas. Encerrando automaticamente.'], { stdio: 'inherit' });
             }
