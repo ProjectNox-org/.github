@@ -96,8 +96,10 @@ jobs:
             const sev = { critical: 0, high: 0, medium: 0, low: 0 };
             let alertCell = 'n/a';
             const alertsRes = ghSafe(['api', '--paginate', '--slurp', `repos/${fullName}/dependabot/alerts?state=open&per_page=100`]);
+            let openAlertsCount = -1;
             if (alertsRes.ok && Array.isArray(alertsRes.data)) {
               const alerts = alertsRes.data.flat();
+              openAlertsCount = alerts.length;
               for (const a of alerts) {
                 const s = (a.security_advisory?.severity || a.security_vulnerability?.severity || 'low').toLowerCase();
                 if (s === 'moderate') sev.medium++;
@@ -125,12 +127,24 @@ jobs:
             // Inspect active workflows on default branch for consecutive failures
             let brokenWorkflows = [];
             try {
+              const headRes = ghSafe(['api', `repos/${fullName}/commits/${encodeURIComponent(defBranch)}`]);
+              const defHeadSha = headRes.ok ? headRes.data.sha : '';
               const workflows = gh(['api', `repos/${fullName}/actions/workflows`]).workflows || [];
               for (const wf of workflows) {
                 if (wf.state !== 'active') continue;
                 const runs = gh(['api', `repos/${fullName}/actions/workflows/${wf.id}/runs?branch=${encodeURIComponent(defBranch)}&per_page=3`]).workflow_runs || [];
                 const completed = runs.filter((r) => r.status === 'completed' && r.conclusion !== 'skipped' && r.conclusion !== 'neutral');
                 if (completed.length >= 2 && completed[0].conclusion === 'failure' && completed[1].conclusion === 'failure') {
+                  if (
+                    wf.path === 'dynamic/dependabot/dependabot-updates' &&
+                    openAlertsCount === 0 &&
+                    defHeadSha &&
+                    completed[0].head_sha &&
+                    completed[0].head_sha !== defHeadSha
+                  ) {
+                    console.log(`Skipping superseded ${wf.name} run ${completed[0].id} (${completed[0].head_sha.slice(0, 8)} != ${defHeadSha.slice(0, 8)}) with 0 open alerts.`);
+                    continue;
+                  }
                   brokenWorkflows.push(`[${wf.name}](${completed[0].html_url})`);
                   repoIssues.push(`  - Workflow quebrado na branch \`${defBranch}\`: [${wf.name}](${completed[0].html_url}) (2+ falhas consecutivas)`);
                 }
