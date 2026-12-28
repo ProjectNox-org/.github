@@ -82,14 +82,26 @@ jobs:
               if (pr.mergeable === 'CONFLICTING') conflictCount++;
               if (hasFailure) failingPrCount++;
 
-              if (ageHours >= staleLimit || pr.mergeable === 'CONFLICTING' || hasFailure || labels.includes('auto-merge-blocked')) {
+              if (ageHours >= staleLimit || pr.mergeable === 'CONFLICTING' || hasFailure || labels.includes('auto-merge-blocked') || labels.includes('needs-manual-workflow-merge')) {
                 const reasons = [];
                 if (ageHours >= staleLimit) reasons.push(`idade ${ageHours}h`);
                 if (pr.mergeable === 'CONFLICTING') reasons.push('conflito');
                 if (hasFailure) reasons.push('checks falhando');
                 if (labels.includes('auto-merge-blocked')) reasons.push('auto-merge-blocked');
+                if (labels.includes('needs-manual-workflow-merge')) reasons.push('needs-manual-workflow-merge');
                 repoIssues.push(`  - PR [#${pr.number}](${pr.url}) (\`${pr.author?.login || 'unknown'}\`): ${reasons.join(', ')} — ${pr.title}`);
               }
+            }
+
+            // Automation coverage drift check (catches newly created repos automatically)
+            const hasDependabot = ghSafe(['api', `repos/${fullName}/contents/.github/dependabot.yml`]).ok;
+            const hasAutoMerge = ghSafe(['api', `repos/${fullName}/contents/.github/workflows/bot-auto-merge.yml`]).ok;
+            const coverageCell = `${hasDependabot ? 'dep' : 'NO-dep'}/${hasAutoMerge ? 'auto' : 'NO-auto'}`;
+            if (!hasDependabot) {
+              repoIssues.push(`  - Drift de automação: \`.github/dependabot.yml\` ausente`);
+            }
+            if (!hasAutoMerge) {
+              repoIssues.push(`  - Drift de automação: \`.github/workflows/bot-auto-merge.yml\` ausente`);
             }
 
             // Dependabot alerts (public repos only)
@@ -154,7 +166,7 @@ jobs:
             }
 
             summaryRows.push(
-              `| \`${repo.name}\` | \`${defBranch}\` | ${prs.length} | ${staleCount} | ${conflictCount} | ${failingPrCount} | ${brokenWorkflows.length} | ${alertCell} | ${secUpdates} |`
+              `| \`${repo.name}\` | \`${defBranch}\` | ${prs.length} | ${staleCount} | ${conflictCount} | ${failingPrCount} | ${brokenWorkflows.length} | ${alertCell} | ${secUpdates} | ${coverageCell} |`
             );
 
             if (repoIssues.length > 0) {
@@ -165,8 +177,8 @@ jobs:
           const table = [
             `Monitoramento automático (executado em ${new Date().toISOString()}) — exclusivamente repositórios públicos.`,
             '',
-            '| Repositório | Branch | PRs abertos | Parados | Conflitos | Checks falhando | Workflows quebrados | Alertas (C/H/M/L) | Sec Updates |',
-            '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+            '| Repositório | Branch | PRs abertos | Parados | Conflitos | Checks falhando | Workflows quebrados | Alertas (C/H/M/L) | Sec Updates | Cobertura Auto |',
+            '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |',
             ...summaryRows,
           ].join('\n');
 
