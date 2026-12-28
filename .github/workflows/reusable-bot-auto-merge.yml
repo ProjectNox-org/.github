@@ -1,0 +1,531 @@
+name: Reusable Bot Auto-Merge
+
+on:
+  workflow_call:
+    inputs:
+      stale_grace_seconds:
+        description: "Minimum PR age before zero-CI merge"
+        required: false
+        type: number
+        default: 90
+      max_transient_retries:
+        description: "Maximum automatic reruns per failed run/SHA for transient failures"
+        required: false
+        type: number
+        default: 2
+      enable_auto_retry:
+        description: "Automatically rerun failed jobs classified as transient infra/network failures"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      AUTO_MERGE_PAT:
+        required: false
+      BOT_PAT:
+        required: false
+      SYNC_PAT:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: read
+  actions: write
+
+jobs:
+  auto-merge:
+    name: Process Bot PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Evaluate, recover, and merge eligible bot PRs
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_PAT || secrets.BOT_PAT || secrets.SYNC_PAT || github.token }}
+          REPO: ${{ github.repository }}
+          SELF_WORKFLOW: "Bot Auto-Merge"
+          STALE_GRACE_SECONDS: ${{ inputs.stale_grace_seconds }}
+          MAX_TRANSIENT_RETRIES: ${{ inputs.max_transient_retries }}
+          ENABLE_AUTO_RETRY: ${{ inputs.enable_auto_retry }}
+        run: |
+          python3 - <<'PYEOF'
+          import base64
+          import datetime as dt
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+
+          REPO = os.environ["REPO"]
+          SELF_WORKFLOW = os.environ["SELF_WORKFLOW"]
+          STALE_GRACE_SECONDS = int(float(os.environ.get("STALE_GRACE_SECONDS") or 90))
+          MAX_TRANSIENT_RETRIES = max(0, min(3, int(float(os.environ.get("MAX_TRANSIENT_RETRIES") or 2))))
+          ENABLE_AUTO_RETRY = os.environ.get("ENABLE_AUTO_RETRY", "true").lower() == "true"
+          BACKOFF_SECONDS = [300, 1800, 3600]  # 5m, 30m, 60m
+
+          BOT_LOGINS = {
+              "dependabot[bot]",
+              "app/dependabot",
+              "snyk-bot",
+              "app/snyk-io",
+              "renovate[bot]",
+              "app/renovate",
+              "github-actions[bot]",
+              "app/github-actions",
+          }
+          DEPENDABOT_LOGINS = {"dependabot[bot]", "app/dependabot"}
+          BLOCK_LABELS = {"do-not-merge", "hold", "wip"}
+          STALE_AUTOMERGE_LABELS = (
+              "auto-merge-blocked",
+              "needs-transient-retry",
+              "needs-manual-workflow-merge",
+          )
+          FAIL_STATES = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+          PENDING_STATES = {"IN_PROGRESS", "QUEUED", "PENDING", "EXPECTED", "REQUESTED", "WAITING"}
+          IGNORED_WORKFLOW_FILES = {
+              "bot-auto-merge.yml",
+              "reusable-bot-auto-merge.yml",
+              "dependabot-auto-merge.yml",
+              "dist-repos-auto-merge.yml",
+              "org-health-monitor.yml",
+              "security-health-monitor.yml",
+          }
+          SECURITY_RE = re.compile(
+              r"\b(CVE-\d{4}-\d+|GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|security\s+update|vulnerability)\b",
+              re.I,
+          )
+          PR_TRIGGER_RE = re.compile(r"(?m)^\s*pull_request\s*:")
+          RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
+
+          # Failure classification patterns (order matters: permanent errors take precedence!)
+          SECURITY_FAIL_RE = re.compile(
+              r"(codeql.*(?:alert|finding|vulnerabilit)|security\s+scan\s+failed|secret\s+detected|gitleaks|critical\s+vulnerability|high\s+severity)",
+              re.I,
+          )
+          COMPILE_FAIL_RE = re.compile(
+              r"(?m)(^.*\be:\s+file://|Compilation error|ARGUMENT_TYPE_MISMATCH|DEPRECATION_ERROR|Unresolved reference|"
+              r"error\s+TS\d{4}:|SyntaxError:|TypeError:|IndentationError:|error\[E\d{4}\]:|"
+              r"cannot find symbol|incompatible types|BUILD FAILED.*compile|Execution failed for task '.*compile)",
+              re.I,
+          )
+          TEST_FAIL_RE = re.compile(
+              r"(?m)(AssertionError|Tests run:\s*\d+,\s*Failures:\s*[1-9]|FAILED\s+tests/|FAIL\s+[\w./-]+\.(?:test|spec)\.|"
+              r"test\s+.*\.\.\.\s+FAILED|pytest.*failed|unittest.*FAILED)",
+              re.I,
+          )
+          CONFLICT_FAIL_RE = re.compile(
+              r"(CONFLICT \(|merge conflict|non-fast-forward|Updates were rejected because the remote contains work)",
+              re.I,
+          )
+          TRANSIENT_FAIL_RE = re.compile(
+              r"(Received status code (?:429|500|502|503|504)|status code:?\s*(?:429|500|502|503|504)|"
+              r"\b(?:429 Too Many Requests|500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b|"
+              r"ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNREFUSED|Temporary failure in name resolution|"
+              r"Connection timed out|Connection reset by peer|SSL_ERROR_SYSCALL|remote end hung up unexpectedly|"
+              r"The runner has received a shutdown signal|lost communication with the server|"
+              r"Could not transfer artifact|Read timed out|UnknownHostException|"
+              r"Failed to connect to|network is unreachable|TLS handshake timeout|"
+              r"rate limit exceeded|secondary rate limit|No space left on device|Resource temporarily unavailable)",
+              re.I,
+          )
+
+          def gh(*args, check=False):
+              proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+              if check and proc.returncode != 0:
+                  raise RuntimeError(f"gh {' '.join(args)} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+              return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+          def ensure_label(name, color, desc):
+              gh("label", "create", name, "-R", REPO, "--color", color, "--description", desc, "--force")
+
+          def remove_labels(pr_num, current_labels_map, target_names):
+              for name in target_names:
+                  orig = current_labels_map.get(name.lower())
+                  if orig:
+                      gh("pr", "edit", str(pr_num), "-R", REPO, "--remove-label", orig)
+
+          def get_pr_comments(pr_num):
+              rc, out, _ = gh("api", f"repos/{REPO}/issues/{pr_num}/comments?per_page=100")
+              if rc != 0 or not out:
+                  return []
+              try:
+                  return json.loads(out)
+              except Exception:
+                  return []
+
+          def has_marker(comments, marker):
+              return any(marker in (c.get("body") or "") for c in comments)
+
+          def comment_once(pr_num, comments, marker, body):
+              if not has_marker(comments, marker):
+                  rc, _, _ = gh("pr", "comment", str(pr_num), "-R", REPO, "--body", f"{body}\n\n<!-- {marker} -->")
+                  if rc == 0:
+                      comments.append({"body": f"{body}\n\n<!-- {marker} -->", "created_at": dt.datetime.now(dt.timezone.utc).isoformat()})
+
+          def is_major_bump(title):
+              m = re.search(
+                  r"\bfrom\s+(?:>=|~=|==|\^|~|v)?(\d+)(?:\.\d+(?:\.\d+)?)?\s+to\s+(?:>=|~=|==|\^|~|v)?(\d+)(?:\.\d+(?:\.\d+)?)?",
+                  title,
+                  re.I,
+              )
+              return bool(m and int(m.group(2)) > int(m.group(1)))
+
+          def is_security_pr(pr):
+              labels = {l["name"].lower() for l in pr.get("labels") or []}
+              if "security" in labels:
+                  return True
+              text = f"{pr.get('title', '')}\n{(pr.get('body') or '')[:2000]}"
+              return bool(SECURITY_RE.search(text))
+
+          def parse_iso(ts):
+              if not ts:
+                  return 0.0
+              return dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+
+          def repo_has_pr_ci():
+              rc, out, _ = gh("api", f"repos/{REPO}/contents/.github/workflows")
+              if rc != 0 or not out:
+                  return False
+              try:
+                  entries = json.loads(out)
+              except Exception:
+                  return False
+              for entry in entries:
+                  name = entry.get("name", "")
+                  if not (name.endswith(".yml") or name.endswith(".yaml")):
+                      continue
+                  if name in IGNORED_WORKFLOW_FILES:
+                      continue
+                  rc_f, raw, _ = gh("api", f"repos/{REPO}/contents/.github/workflows/{name}", "--jq", ".content")
+                  if rc_f != 0 or not raw:
+                      continue
+                  try:
+                      txt = base64.b64decode(raw).decode("utf-8", errors="ignore")
+                  except Exception:
+                      continue
+                  uncommented = "\n".join(line for line in txt.splitlines() if not line.lstrip().startswith("#"))
+                  on_block = re.search(r"(?ms)^on:\s*(.*?)(?=^\S|\Z)", uncommented)
+                  if on_block and PR_TRIGGER_RE.search(on_block.group(1)):
+                      return True
+              return False
+
+          def get_merge_flag():
+              rc, out, _ = gh("api", f"repos/{REPO}", "--jq", "[.allow_squash_merge, .allow_merge_commit, .allow_rebase_merge] | @tsv")
+              if rc == 0 and out:
+                  sq, mg, rb = out.split("\t")
+                  if sq == "true":
+                      return "--squash"
+                  if mg == "true":
+                      return "--merge"
+                  if rb == "true":
+                      return "--rebase"
+              return "--squash"
+
+          def is_approved_on_sha(pr_num, sha):
+              rc, out, _ = gh(
+                  "pr", "view", str(pr_num), "-R", REPO, "--json", "reviews", "--jq",
+                  f'[.reviews[] | select(.state == "APPROVED" and .commit.oid == "{sha}")] | length',
+              )
+              return rc == 0 and out.isdigit() and int(out) > 0
+
+          def merge_with_retry(args):
+              last_err = ""
+              for attempt in range(3):
+                  rc, out, err = gh("pr", "merge", *args)
+                  if rc == 0:
+                      return 0, out, err
+                  last_err = err or out
+                  if "workflows" in last_err.lower():
+                      return rc, out, last_err
+                  if attempt < 2 and re.search(r"\b(502|503|504|timeout|try again|rate limit)\b", last_err, re.I):
+                      time.sleep(5)
+                      continue
+                  return rc, out, last_err
+              return 1, "", last_err
+
+          def deduplicate_checks(raw_checks):
+              """Keep only the latest run per check identity so newer green runs supersede old failures."""
+              latest = {}
+              for c in raw_checks:
+                  wf_name = c.get("workflowName") or ""
+                  cname = c.get("name") or c.get("context") or "check"
+                  if wf_name == SELF_WORKFLOW or cname == "Process Bot PRs":
+                      continue
+                  key = (wf_name, cname)
+                  ts = max(parse_iso(c.get("completedAt")), parse_iso(c.get("startedAt")))
+                  prev = latest.get(key)
+                  if prev is None or ts >= prev[0]:
+                      latest[key] = (ts, c)
+              return [v[1] for v in latest.values()]
+
+          def classify_failed_check(check_obj):
+              """Inspect failed check metadata + logs to distinguish transient infra failures from real bugs."""
+              concl = (check_obj.get("conclusion") or check_obj.get("state") or "").upper()
+              cname = check_obj.get("name") or check_obj.get("context") or "check"
+              url = check_obj.get("detailsUrl") or check_obj.get("targetUrl") or ""
+              m_run = RUN_ID_RE.search(url)
+              run_id = m_run.group(1) if m_run else None
+
+              if concl == "ACTION_REQUIRED":
+                  return "action_required", run_id, "Requer aprovação/ação manual para executar o workflow."
+
+              if not run_id:
+                  return "unknown_failure", None, f"Check `{cname}` ({concl}) sem run_id do GitHub Actions."
+
+              rc, log_out, _ = gh("run", "view", run_id, "-R", REPO, "--log-failed")
+              # Bound inspection to avoid huge memory/regex cost
+              sample = (log_out or "")[-120000:]
+
+              if sample:
+                  if COMPILE_FAIL_RE.search(sample):
+                      return "compile_error", run_id, "Erro real de compilação ou incompatibilidade de API detectado nos logs."
+                  if TEST_FAIL_RE.search(sample):
+                      return "test_failure", run_id, "Falha de teste unitário/integração detectada nos logs."
+                  if CONFLICT_FAIL_RE.search(sample):
+                      return "git_conflict", run_id, "Conflito Git detectado durante a execução."
+                  if SECURITY_FAIL_RE.search(sample) and "codeql" in cname.lower():
+                      return "security_failure", run_id, "Alerta ou falha de verificação de segurança detectada."
+                  if TRANSIENT_FAIL_RE.search(sample):
+                      return "infra_transient", run_id, "Falha transitória de rede, registry ou infraestrutura detectada nos logs."
+
+              if concl in {"TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"}:
+                  return "infra_transient", run_id, f"Execução interrompida ({concl}) sem erro permanente identificado."
+
+              return "unknown_failure", run_id, f"Falha não classificada como transitória ({concl}) em `{cname}`."
+
+          def count_retry_attempts(comments, run_id, short_sha):
+              prefix = f"bot-automerge-retry:{run_id}:{short_sha}:"
+              attempts = []
+              for c in comments:
+                  body = c.get("body") or ""
+                  m = re.search(rf"<!--\s*{re.escape(prefix)}(\d+)\s*-->", body)
+                  if m:
+                      attempts.append((int(m.group(1)), parse_iso(c.get("created_at"))))
+              if not attempts:
+                  return 0, 0.0
+              attempts.sort(key=lambda x: x[0])
+              return attempts[-1]
+
+          def list_open_prs():
+              rc, out, err = gh(
+                  "pr", "list", "-R", REPO, "--state", "open", "--limit", "50",
+                  "--json", "number,url,title,body,createdAt,updatedAt,author,isDraft,isCrossRepository,headRefOid,mergeable,mergeStateStatus,labels,statusCheckRollup",
+              )
+              if rc != 0:
+                  print(f"::warning::Failed to list PRs: {err}")
+                  return []
+              return json.loads(out or "[]")
+
+          has_pr_ci = repo_has_pr_ci()
+          merge_flag = get_merge_flag()
+          now = time.time()
+          prs = list_open_prs()
+          prs.sort(key=lambda p: (0 if is_security_pr(p) else 1, p.get("createdAt") or ""))
+          print(f"Repo={REPO} has_pr_ci={has_pr_ci} merge_flag={merge_flag} open_prs={len(prs)} auto_retry={ENABLE_AUTO_RETRY}")
+
+          for pr in prs:
+              num = pr["number"]
+              title = pr["title"]
+              author = (pr.get("author") or {}).get("login", "")
+              sha = pr.get("headRefOid", "")
+              short_sha = sha[:12]
+              labels_map = {l["name"].lower(): l["name"] for l in pr.get("labels") or []}
+              labels = set(labels_map.keys())
+              sec = is_security_pr(pr)
+              updated_age_s = max(0.0, now - parse_iso(pr.get("updatedAt")))
+
+              if author not in BOT_LOGINS:
+                  print(f"PR #{num}: skip non-allowlisted author '{author}'")
+                  continue
+              if pr.get("isCrossRepository") and author not in {"snyk-bot", "app/snyk-io"}:
+                  print(f"PR #{num}: skip cross-repo PR from '{author}'")
+                  continue
+              if pr.get("isDraft"):
+                  print(f"PR #{num}: skip draft")
+                  continue
+              if labels & BLOCK_LABELS:
+                  print(f"PR #{num}: skip blocked label {labels & BLOCK_LABELS}")
+                  continue
+
+              mergeable = pr.get("mergeable", "UNKNOWN")
+              state_status = (pr.get("mergeStateStatus") or "").upper()
+              if mergeable == "UNKNOWN":
+                  time.sleep(5)
+                  rc, fresh, _ = gh("pr", "view", str(num), "-R", REPO, "--json", "mergeable,mergeStateStatus,statusCheckRollup")
+                  if rc == 0 and fresh:
+                      pr.update(json.loads(fresh))
+                      mergeable = pr.get("mergeable", "UNKNOWN")
+                      state_status = (pr.get("mergeStateStatus") or "").upper()
+
+              comments = get_pr_comments(num)
+              print(f"PR #{num} ({author}, security={sec}): mergeable={mergeable} state={state_status} age={int(updated_age_s)}s title={title}")
+
+              if mergeable == "CONFLICTING" or state_status in {"BEHIND", "DIRTY"}:
+                  if author in DEPENDABOT_LOGINS:
+                      reason = "conflict" if mergeable == "CONFLICTING" or state_status == "DIRTY" else "behind"
+                      marker = f"bot-automerge-rebase-{reason}-{short_sha}"
+                      comment_once(num, comments, marker, "@dependabot rebase")
+                      print(f"PR #{num}: requested Dependabot rebase ({reason}) for {short_sha}")
+                  else:
+                      ensure_label("auto-merge-blocked", "B60205", "Bot PR blocked from automatic merge")
+                      gh("pr", "edit", str(num), "-R", REPO, "--add-label", "auto-merge-blocked")
+                      comment_once(
+                          num, comments, f"bot-automerge-conflict-{short_sha}",
+                          f"Auto-merge pausado: estado da branch `{state_status or mergeable}` em `{short_sha}`.",
+                      )
+                  continue
+
+              checks = deduplicate_checks(pr.get("statusCheckRollup") or [])
+              failed_objs = []
+              pending = []
+              for c in checks:
+                  typename = c.get("__typename") or ""
+                  cname = c.get("name") or c.get("context") or "check"
+                  if typename == "StatusContext" or ("state" in c and "status" not in c and "conclusion" not in c):
+                      state = (c.get("state") or "").upper()
+                      if state in FAIL_STATES:
+                          failed_objs.append(c)
+                      elif state in PENDING_STATES or state != "SUCCESS":
+                          pending.append(f"{cname}={state or 'PENDING'}")
+                  else:
+                      status = (c.get("status") or "").upper()
+                      concl = (c.get("conclusion") or "").upper()
+                      if concl in FAIL_STATES:
+                          failed_objs.append(c)
+                      elif status in PENDING_STATES or concl in PENDING_STATES or (not concl and status != "COMPLETED"):
+                          pending.append(f"{cname}={status or concl or 'PENDING'}")
+
+              if failed_objs:
+                  retry_scheduled = False
+                  diagnostics = []
+                  retried_runs = set()
+                  has_conflict_fail = False
+
+                  for c in failed_objs:
+                      cname = c.get("name") or c.get("context") or "check"
+                      category, run_id, reason = classify_failed_check(c)
+                      diagnostics.append(f"- `{cname}` (`{category}`): {reason}")
+
+                      if category == "git_conflict":
+                          has_conflict_fail = True
+                          continue
+
+                      if ENABLE_AUTO_RETRY and category == "infra_transient" and run_id and run_id not in retried_runs:
+                          prev_attempts, prev_ts = count_retry_attempts(comments, run_id, short_sha)
+                          if prev_attempts < MAX_TRANSIENT_RETRIES:
+                              last_ts = prev_ts or parse_iso(c.get("completedAt"))
+                              wait_s = BACKOFF_SECONDS[min(prev_attempts, len(BACKOFF_SECONDS) - 1)]
+                              if now - last_ts >= wait_s:
+                                  rc_r, _, err_r = gh("run", "rerun", run_id, "-R", REPO, "--failed")
+                                  if rc_r == 0:
+                                      next_attempt = prev_attempts + 1
+                                      marker = f"bot-automerge-retry:{run_id}:{short_sha}:{next_attempt}"
+                                      ensure_label("needs-transient-retry", "FBCA04", "Retrying transient CI failure automatically")
+                                      remove_labels(num, labels_map, ["auto-merge-blocked"])
+                                      gh("pr", "edit", str(num), "-R", REPO, "--add-label", "needs-transient-retry")
+                                      comment_once(
+                                          num, comments, marker,
+                                          f"Falha transitória detectada em `{cname}` (run `{run_id}`, `{short_sha}`). "
+                                          f"Reexecução automática disparada ({next_attempt}/{MAX_TRANSIENT_RETRIES}).",
+                                      )
+                                      retried_runs.add(run_id)
+                                      retry_scheduled = True
+                                      print(f"PR #{num}: auto-retried transient run {run_id} ({next_attempt}/{MAX_TRANSIENT_RETRIES})")
+                                  else:
+                                      diagnostics.append(f"  - Falha ao reexecutar run `{run_id}`: {err_r[:200]}")
+                              else:
+                                  remaining = int(wait_s - (now - last_ts))
+                                  print(f"PR #{num}: transient failure on run {run_id}; waiting backoff {remaining}s before retry {prev_attempts + 1}/{MAX_TRANSIENT_RETRIES}")
+                                  diagnostics.append(f"  - Aguardando backoff de {remaining}s antes do retry {prev_attempts + 1}/{MAX_TRANSIENT_RETRIES}.")
+                                  retry_scheduled = True
+
+                  if has_conflict_fail and author in DEPENDABOT_LOGINS:
+                      comment_once(num, comments, f"bot-automerge-rebase-logconflict-{short_sha}", "@dependabot rebase")
+
+                  if retry_scheduled:
+                      continue
+
+                  remove_labels(num, labels_map, ["needs-transient-retry"])
+                  ensure_label("auto-merge-blocked", "B60205", "Bot PR blocked from automatic merge")
+                  gh("pr", "edit", str(num), "-R", REPO, "--add-label", "auto-merge-blocked")
+                  comment_once(
+                      num,
+                      comments,
+                      f"bot-automerge-fail-{short_sha}",
+                      f"Auto-merge bloqueado em `{short_sha}`. Diagnóstico:\n" + "\n".join(diagnostics[:10]),
+                  )
+                  print(f"PR #{num}: blocked by failed checks: {diagnostics}")
+                  continue
+
+              # Checks are green or pending! Clean up stale failure/retry labels immediately.
+              if labels & {"auto-merge-blocked", "needs-transient-retry"}:
+                  remove_labels(num, labels_map, ["auto-merge-blocked", "needs-transient-retry"])
+                  print(f"PR #{num}: cleared stale block/retry labels after recovery")
+
+              if not checks:
+                  if has_pr_ci:
+                      if updated_age_s >= 7200:
+                          ensure_label("auto-merge-blocked", "B60205", "Bot PR blocked from automatic merge")
+                          gh("pr", "edit", str(num), "-R", REPO, "--add-label", "auto-merge-blocked")
+                          comment_once(
+                              num, comments, f"bot-automerge-noci-{short_sha}",
+                              f"Auto-merge pausado: repositório possui CI de PR, mas nenhum status check foi reportado após 2h em `{short_sha}`.",
+                          )
+                          print(f"PR #{num}: PR CI expected but missing after 2h; blocked")
+                      else:
+                          print(f"PR #{num}: waiting for PR CI checks to register (age={int(updated_age_s)}s)")
+                      continue
+                  if updated_age_s < STALE_GRACE_SECONDS:
+                      print(f"PR #{num}: waiting {STALE_GRACE_SECONDS}s grace window before zero-CI merge (age={int(updated_age_s)}s)")
+                      continue
+                  if is_major_bump(title):
+                      ensure_label("needs-manual-review", "D93F0B", "Major update without CI requires review")
+                      gh("pr", "edit", str(num), "-R", REPO, "--add-label", "needs-manual-review")
+                      comment_once(
+                          num, comments, f"bot-automerge-major-{short_sha}",
+                          f"Auto-merge pausado: atualização major sem checks de CI em `{short_sha}`. Revisão manual solicitada.",
+                      )
+                      print(f"PR #{num}: major bump with no CI checks, paused for review")
+                      continue
+
+              if not is_approved_on_sha(num, sha):
+                  rc_rev, _, err_rev = gh("pr", "review", str(num), "-R", REPO, "--approve")
+                  if rc_rev == 0:
+                      print(f"PR #{num}: approved at {short_sha}")
+                  else:
+                      print(f"PR #{num}: approve skipped/unavailable ({err_rev})")
+
+              if pending:
+                  print(f"PR #{num}: checks pending ({pending}); trying --auto merge")
+                  rc_m, _, err_m = merge_with_retry([str(num), "-R", REPO, "--auto", merge_flag, "--delete-branch"])
+                  if rc_m == 0:
+                      print(f"PR #{num}: auto-merge enabled")
+                  elif "workflows" in err_m.lower():
+                      ensure_label("needs-manual-workflow-merge", "5319E7", "Requires workflows-scoped token or manual merge")
+                      gh("pr", "edit", str(num), "-R", REPO, "--add-label", "needs-manual-workflow-merge")
+                      comment_once(
+                          num, comments, f"bot-automerge-wfperm-{short_sha}",
+                          "Auto-merge não pode modificar `.github/workflows/*` com o token ativo (configure `AUTO_MERGE_PAT` com escopo `workflow` ou faça merge manual).",
+                      )
+                      print(f"PR #{num}: blocked by missing workflows permission")
+                  else:
+                      print(f"PR #{num}: --auto not enabled ({err_m}); check_suite trigger will finish when green")
+                  continue
+
+              rc_m, out_m, err_m = merge_with_retry([str(num), "-R", REPO, merge_flag, "--delete-branch"])
+              if rc_m == 0:
+                  remove_labels(num, labels_map, STALE_AUTOMERGE_LABELS)
+                  print(f"PR #{num}: MERGED successfully ({merge_flag})")
+                  time.sleep(2)
+              elif "workflows" in err_m.lower():
+                  ensure_label("needs-manual-workflow-merge", "5319E7", "Requires workflows-scoped token or manual merge")
+                  gh("pr", "edit", str(num), "-R", REPO, "--add-label", "needs-manual-workflow-merge")
+                  comment_once(
+                      num, comments, f"bot-automerge-wfperm-{short_sha}",
+                      "Auto-merge não pode modificar `.github/workflows/*` com o token ativo (configure `AUTO_MERGE_PAT` com escopo `workflow` ou faça merge manual).",
+                  )
+                  print(f"PR #{num}: blocked by missing workflows permission")
+              else:
+                  print(f"::warning::PR #{num} merge did not complete: {err_m or out_m}")
+          PYEOF
